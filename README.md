@@ -54,3 +54,7 @@ Releases are organized version-wise using Git tags and GitHub Releases:
    git push origin v1.1.0
    ```
 4. The GitHub Actions workflow (`.github/workflows/release.yml`) automatically builds both the NSIS installer and portable `.exe` on Windows and publishes a versioned GitHub Release.
+
+## License
+
+Released under the [MIT License](LICENSE).

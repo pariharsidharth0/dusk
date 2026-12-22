@@ -2,6 +2,7 @@
 name = "dusk"
 version = "1.0.0"
 description = "Lightweight Windows shutdown & power control widget"
+license = "MIT"
 edition = "2021"
 
 [lib]
