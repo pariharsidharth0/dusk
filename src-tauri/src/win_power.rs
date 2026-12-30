@@ -8,7 +8,9 @@ mod imp {
     use std::process::Command;
     use std::ptr;
 
-    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0,
+    };
     use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
     use windows_sys::Win32::System::Power::SetSuspendState;
     use windows_sys::Win32::System::Registry::{
@@ -17,6 +19,10 @@ mod imp {
     };
     use windows_sys::Win32::System::Shutdown::LockWorkStation;
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+        INFINITE,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
 
@@ -25,6 +31,78 @@ mod imp {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const VALUE_NAME: &str = "Dusk";
+    const INSTANCE_MUTEX_NAME: &str = r"Local\DuskPowerWidgetMutex";
+    const SHOW_EVENT_NAME: &str = r"Local\DuskPowerWidgetShowEvent";
+
+    pub struct InstanceGuard {
+        mutex: HANDLE,
+        show_event: HANDLE,
+    }
+
+    unsafe impl Send for InstanceGuard {}
+
+    impl InstanceGuard {
+        pub fn show_event_raw(&self) -> isize {
+            self.show_event as isize
+        }
+    }
+
+    impl Drop for InstanceGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.show_event.is_null() {
+                    CloseHandle(self.show_event);
+                }
+                if !self.mutex.is_null() {
+                    CloseHandle(self.mutex);
+                }
+            }
+        }
+    }
+
+    pub enum SingleInstanceResult {
+        Primary(InstanceGuard),
+        AlreadyRunning,
+    }
+
+    pub fn acquire_single_instance() -> SingleInstanceResult {
+        let mutex_name = to_wide(INSTANCE_MUTEX_NAME);
+        let event_name = to_wide(SHOW_EVENT_NAME);
+        unsafe {
+            let mutex = CreateMutexW(ptr::null(), 0, mutex_name.as_ptr());
+            let already_exists = GetLastError() == ERROR_ALREADY_EXISTS;
+            if already_exists {
+                if !mutex.is_null() {
+                    CloseHandle(mutex);
+                }
+                let evt = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
+                if !evt.is_null() {
+                    let _ = SetEvent(evt);
+                    CloseHandle(evt);
+                }
+                return SingleInstanceResult::AlreadyRunning;
+            }
+            let show_event = CreateEventW(ptr::null(), 0, 0, event_name.as_ptr());
+            SingleInstanceResult::Primary(InstanceGuard { mutex, show_event })
+        }
+    }
+
+    pub fn spawn_show_listener(event_raw: isize, on_show: impl Fn() + Send + 'static) {
+        if event_raw == 0 {
+            return;
+        }
+        std::thread::spawn(move || {
+            let handle = event_raw as HANDLE;
+            loop {
+                let res = unsafe { WaitForSingleObject(handle, INFINITE) };
+                if res == WAIT_OBJECT_0 {
+                    on_show();
+                } else {
+                    break;
+                }
+            }
+        });
+    }
 
     fn to_wide(s: &str) -> Vec<u16> {
         OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -146,7 +224,7 @@ mod imp {
         }
     }
 
-    pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    pub fn set_autostart(enabled: bool, start_in_background: bool) -> Result<(), String> {
         let subkey = to_wide(RUN_KEY);
         let value = to_wide(VALUE_NAME);
         let mut hkey: HKEY = ptr::null_mut();
@@ -159,8 +237,12 @@ mod imp {
             let result = if enabled {
                 let exe = std::env::current_exe()
                     .map_err(|e| format!("Failed to resolve executable path: {e}"))?;
-                let quoted = format!("\"{}\"", exe.to_string_lossy());
-                let data = to_wide(&quoted);
+                let cmd = if start_in_background {
+                    format!("\"{}\" --background", exe.to_string_lossy())
+                } else {
+                    format!("\"{}\"", exe.to_string_lossy())
+                };
+                let data = to_wide(&cmd);
                 let byte_len = (data.len() * std::mem::size_of::<u16>()) as u32;
                 let st = RegSetValueExW(
                     hkey,
@@ -193,6 +275,20 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::PowerAction;
+    pub struct InstanceGuard;
+    impl InstanceGuard {
+        pub fn show_event_raw(&self) -> isize {
+            0
+        }
+    }
+    pub enum SingleInstanceResult {
+        Primary(InstanceGuard),
+        AlreadyRunning,
+    }
+    pub fn acquire_single_instance() -> SingleInstanceResult {
+        SingleInstanceResult::Primary(InstanceGuard)
+    }
+    pub fn spawn_show_listener(_event_raw: isize, _on_show: impl Fn() + Send + 'static) {}
     pub fn get_idle_seconds() -> u64 {
         0
     }
@@ -204,9 +300,19 @@ mod imp {
     pub fn is_autostart_enabled() -> bool {
         false
     }
-    pub fn set_autostart(_enabled: bool) -> Result<(), String> {
+    pub fn set_autostart(_enabled: bool, _start_in_background: bool) -> Result<(), String> {
         Ok(())
     }
+}
+
+pub use imp::SingleInstanceResult;
+
+pub fn acquire_single_instance() -> SingleInstanceResult {
+    imp::acquire_single_instance()
+}
+
+pub fn spawn_show_listener(event_raw: isize, on_show: impl Fn() + Send + 'static) {
+    imp::spawn_show_listener(event_raw, on_show);
 }
 
 pub fn get_idle_seconds() -> u64 {
@@ -229,6 +335,6 @@ pub fn is_autostart_enabled() -> bool {
     imp::is_autostart_enabled()
 }
 
-pub fn set_autostart(enabled: bool) -> Result<(), String> {
-    imp::set_autostart(enabled)
+pub fn set_autostart(enabled: bool, start_in_background: bool) -> Result<(), String> {
+    imp::set_autostart(enabled, start_in_background)
 }

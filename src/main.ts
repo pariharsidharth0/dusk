@@ -2,7 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { icons } from "./icons";
 import "./styles.css";
-import { ACTION_META, type AppSettings, type PowerAction, type TimerMode, type WidgetStatus } from "./types";
+import { ACTION_META, type AppSettings, type OverlayCorner, type PowerAction, type TimerMode, type WidgetStatus } from "./types";
+
+const IS_OVERLAY = new URLSearchParams(window.location.search).get("view") === "overlay";
 
 const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnTop: true,
@@ -11,6 +13,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   soundOnWarning: true,
   revealOnWarning: true,
   autostart: false,
+  startInBackground: true,
+  showInTaskbar: true,
+  overlayEnabled: true,
+  overlayCorner: "top-right",
+  overlayAlwaysVisible: false,
   opacity: 90,
   lastMode: "timer",
   lastAction: "shutdown",
@@ -403,6 +410,37 @@ function renderSettingsBody(): string {
         ${toggle("soundOnWarning", "Sound alert on warning")}
         ${toggle("revealOnWarning", "Pop widget on warning")}
         ${toggle("autostart", "Launch with Windows")}
+        ${toggle("startInBackground", "Start in background (tray)")}
+        ${toggle("showInTaskbar", "Show on taskbar")}
+      </div>
+
+      <div class="field-block">
+        <div class="setting-row">
+          <span>Corner timer HUD</span>
+          <button class="switch" role="switch" aria-checked="${s.overlayEnabled}" data-toggle="overlayEnabled" aria-label="Corner timer HUD"></button>
+        </div>
+        <div class="corner-grid ${s.overlayEnabled ? "" : "is-disabled"}" role="group" aria-label="Overlay corner position">
+          ${(
+            [
+              { id: "top-left", label: "Top Left" },
+              { id: "top-right", label: "Top Right" },
+              { id: "bottom-left", label: "Bottom Left" },
+              { id: "bottom-right", label: "Bottom Right" },
+            ] as { id: OverlayCorner; label: string }[]
+          )
+            .map(
+              (c) =>
+                `<button class="chip corner-btn ${s.overlayCorner === c.id ? "is-active" : ""}" data-corner="${c.id}" aria-pressed="${s.overlayCorner === c.id}">
+                  <span class="corner-dot corner-dot-${c.id}" aria-hidden="true"></span>
+                  <span>${c.label}</span>
+                </button>`
+            )
+            .join("")}
+        </div>
+        <div class="setting-row">
+          <span>Show HUD when idle</span>
+          <button class="switch" role="switch" aria-checked="${s.overlayAlwaysVisible}" data-toggle="overlayAlwaysVisible" aria-label="Show HUD when idle"></button>
+        </div>
       </div>
 
       <div class="slider-row">
@@ -755,6 +793,12 @@ root.addEventListener("click", async (ev) => {
     await persistSettings();
     return;
   }
+  if (target.dataset.corner) {
+    ui.settings.overlayCorner = target.dataset.corner as OverlayCorner;
+    render();
+    await persistSettings();
+    return;
+  }
   if (target.dataset.toggle) {
     const k = target.dataset.toggle as keyof AppSettings;
     if (typeof ui.settings[k] === "boolean") {
@@ -820,7 +864,65 @@ window.addEventListener("keydown", (ev) => {
   }
 });
 
+function renderOverlay() {
+  const s = ui.status;
+  const corner = ui.settings.overlayCorner;
+  const isRight = corner === "top-right" || corner === "bottom-right";
+  const warnCls = s.warning ? "is-warning" : "";
+  const dotCls = s.warning ? "warning" : s.active ? "armed" : "idle";
+  const timeText = s.active ? formatHms(s.remainingSeconds) : "Ready";
+  const labelText = s.active
+    ? s.action
+      ? ACTION_META[s.action].label
+      : "Power"
+    : `Idle ${formatHms(s.idleSeconds)}`;
+
+  root.innerHTML = `
+    <div class="overlay-stage ${isRight ? "is-right" : "is-left"}">
+      <div class="hud-pill ${warnCls}">
+        <span class="status-dot ${dotCls}"></span>
+        <span class="hud-time">${timeText}</span>
+        <span class="hud-label">${labelText}</span>
+      </div>
+    </div>
+  `;
+}
+
+async function initOverlay() {
+  document.documentElement.classList.add("is-overlay");
+  renderOverlay();
+  try {
+    const [settings, status] = await Promise.all([
+      invoke<AppSettings>("get_settings"),
+      invoke<WidgetStatus>("get_status"),
+    ]);
+    ui.settings = settings;
+    ui.status = status;
+    renderOverlay();
+  } catch (e) {
+    console.warn("Tauri backend unavailable:", e);
+  }
+
+  try {
+    await listen<WidgetStatus>("status-update", (event) => {
+      ui.status = event.payload;
+      renderOverlay();
+    });
+    await listen<OverlayCorner>("overlay-config", (event) => {
+      ui.settings.overlayCorner = event.payload;
+      renderOverlay();
+    });
+  } catch {
+    // Browser preview fallback
+  }
+}
+
 async function init() {
+  if (IS_OVERLAY) {
+    await initOverlay();
+    return;
+  }
+
   render();
   try {
     const [settings, status] = await Promise.all([
@@ -862,6 +964,11 @@ async function init() {
 
     await listen<boolean>("aot-changed", (event) => {
       ui.settings.alwaysOnTop = event.payload;
+      render();
+    });
+
+    await listen<boolean>("overlay-changed", (event) => {
+      ui.settings.overlayEnabled = event.payload;
       render();
     });
   } catch {

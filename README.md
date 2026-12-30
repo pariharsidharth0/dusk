@@ -6,7 +6,7 @@ A lightweight Windows 11 desktop widget and system tray utility for shutdown tim
 
 Grab the latest version from [GitHub Releases](https://github.com/pariharsidharth0/dusk/releases/latest):
 
-- **`Dusk_<version>_x64-setup.exe`** *(recommended)* — Per-user Windows installer (no admin required). Adds a Start Menu shortcut, clean uninstall in *Windows Settings → Apps*, and installs Microsoft WebView2 automatically if missing.
+- **`Dusk_<version>_x64-setup.exe`** *(recommended)* — Per-user Windows installer (no admin required). Automatically adds a Desktop and Start Menu shortcut, launches Dusk after install, gives clean uninstall in *Windows Settings → Apps*, and installs Microsoft WebView2 automatically if missing.
 - **`Dusk_<version>_x64_portable.exe`** — Standalone single-file executable. Run it directly from anywhere with no installation.
 
 > **SmartScreen note:** Because Dusk is currently unsigned, Windows may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway** to proceed.
@@ -20,8 +20,9 @@ Grab the latest version from [GitHub Releases](https://github.com/pariharsidhart
 - **Selectable actions**: Trigger `Shutdown`, `Restart`, `Sleep`, `Hibernate`, or `Lock` from any timer mode.
 - **Quick actions footer**: One-click `Sleep` / `Lock`, and two-step inline confirmation for immediate `Restart` / `Shutdown`.
 - **Warning & safety**: Configurable warning window (`Off`, `30s`, `1m`, `2m`, `5m`) with optional system chime, native Windows notification, auto-reveal on top, `+5 min` snooze, and external `shutdown.exe /a` abort when cancelling.
-- **System tray controls**: Live tooltip countdown, color-coded tray icon (idle / armed / warning), left-click show/hide, right-click quick presets (`15m`, `30m`, `1h`, `Cancel`, `Sleep`, `Lock`, `Quit`).
-- **Windows integration**: Persistent settings and window position in `%APPDATA%\Dusk\config.json`, plus optional launch at startup via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+- **Corner timer HUD**: Always-on-top, click-through FPS-style countdown badge pinned to your chosen screen corner (`Top Left`, `Top Right`, `Bottom Left`, or `Bottom Right`) that stays visible over apps, videos, browsers, and borderless games without stealing focus. Toggleable in Preferences or from the system tray, with an optional *Show HUD when idle* setting.
+- **System tray controls**: Live tooltip countdown, color-coded tray icon (idle / armed / warning), left-click show/hide, right-click quick presets (`15m`, `30m`, `1h`, `Cancel`, `Sleep`, `Lock`, `Quit`, plus `Corner Timer Overlay` toggle).
+- **Windows integration**: Persistent settings and window position in `%APPDATA%\Dusk\config.json`, single-instance protection (re-launching reveals the running widget), optional taskbar presence (`Show on taskbar`), launch at startup via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and silent background start (`--background` / `--minimized`).
 
 ## Development
 

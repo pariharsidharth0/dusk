@@ -1,5 +1,6 @@
 export type PowerAction = "shutdown" | "restart" | "sleep" | "hibernate" | "lock";
 export type TimerMode = "timer" | "schedule" | "idle";
+export type OverlayCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 
 export interface AppSettings {
   alwaysOnTop: boolean;
@@ -8,6 +9,11 @@ export interface AppSettings {
   soundOnWarning: boolean;
   revealOnWarning: boolean;
   autostart: boolean;
+  startInBackground: boolean;
+  showInTaskbar: boolean;
+  overlayEnabled: boolean;
+  overlayCorner: OverlayCorner;
+  overlayAlwaysVisible: boolean;
   opacity: number;
   lastMode: TimerMode;
   lastAction: PowerAction;

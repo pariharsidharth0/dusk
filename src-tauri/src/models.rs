@@ -40,11 +40,30 @@ pub enum TimerMode {
     Idle,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayCorner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Default for OverlayCorner {
+    fn default() -> Self {
+        OverlayCorner::TopRight
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowPos {
     pub x: i32,
     pub y: i32,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +75,16 @@ pub struct AppSettings {
     pub sound_on_warning: bool,
     pub reveal_on_warning: bool,
     pub autostart: bool,
+    #[serde(default = "default_true")]
+    pub start_in_background: bool,
+    #[serde(default = "default_true")]
+    pub show_in_taskbar: bool,
+    #[serde(default = "default_true")]
+    pub overlay_enabled: bool,
+    #[serde(default)]
+    pub overlay_corner: OverlayCorner,
+    #[serde(default)]
+    pub overlay_always_visible: bool,
     pub opacity: u8,
     pub last_mode: TimerMode,
     pub last_action: PowerAction,
@@ -76,6 +105,11 @@ impl Default for AppSettings {
             sound_on_warning: true,
             reveal_on_warning: true,
             autostart: false,
+            start_in_background: true,
+            show_in_taskbar: true,
+            overlay_enabled: true,
+            overlay_corner: OverlayCorner::TopRight,
+            overlay_always_visible: false,
             opacity: 90,
             last_mode: TimerMode::Timer,
             last_action: PowerAction::Shutdown,

@@ -15,12 +15,15 @@ use tauri::{
 use tauri_plugin_notification::NotificationExt;
 
 use icon::{build_tray_icon, TrayVisualState};
-use models::{AppSettings, PowerAction, TimerMode, WidgetStatus, WindowPos};
+use models::{AppSettings, OverlayCorner, PowerAction, TimerMode, WidgetStatus, WindowPos};
 
 const EXPANDED_W: f64 = 336.0;
-const EXPANDED_H: f64 = 498.0;
+const EXPANDED_H: f64 = 540.0;
 const COLLAPSED_W: f64 = 286.0;
 const COLLAPSED_H: f64 = 68.0;
+const OVERLAY_W: f64 = 176.0;
+const OVERLAY_H: f64 = 40.0;
+const OVERLAY_MARGIN: f64 = 14.0;
 const TRAY_ID: &str = "dusk-tray";
 
 #[derive(Debug, Clone)]
@@ -51,6 +54,8 @@ struct SharedState {
     last_saved_move: Instant,
     last_tray_visual: TrayVisualState,
     last_tray_tooltip: String,
+    last_overlay_visible: bool,
+    last_overlay_corner: OverlayCorner,
     quitting: bool,
 }
 
@@ -186,6 +191,75 @@ fn emit_status(app: &AppHandle, status: &WidgetStatus) {
     let _ = app.emit("status-update", status);
 }
 
+fn position_overlay(app: &AppHandle, corner: OverlayCorner) {
+    let Some(win) = app.get_webview_window("overlay") else {
+        return;
+    };
+    let monitor = win
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.current_monitor().ok().flatten());
+    let Some(m) = monitor else {
+        return;
+    };
+    let wa = m.work_area();
+    let scale = m.scale_factor();
+    let w = (OVERLAY_W * scale) as i32;
+    let h = (OVERLAY_H * scale) as i32;
+    let margin = (OVERLAY_MARGIN * scale) as i32;
+
+    let (x, y) = match corner {
+        OverlayCorner::TopLeft => (wa.position.x + margin, wa.position.y + margin),
+        OverlayCorner::TopRight => (
+            wa.position.x + wa.size.width as i32 - w - margin,
+            wa.position.y + margin,
+        ),
+        OverlayCorner::BottomLeft => (
+            wa.position.x + margin,
+            wa.position.y + wa.size.height as i32 - h - margin,
+        ),
+        OverlayCorner::BottomRight => (
+            wa.position.x + wa.size.width as i32 - w - margin,
+            wa.position.y + wa.size.height as i32 - h - margin,
+        ),
+    };
+    let _ = win.set_size(LogicalSize::new(OVERLAY_W, OVERLAY_H));
+    let _ = win.set_position(PhysicalPosition::new(x, y));
+}
+
+fn sync_overlay(app: &AppHandle, shared: &AppState, status: &WidgetStatus, force_reposition: bool) {
+    let (should_show, corner, need_show_or_hide, need_pos) = {
+        let Ok(mut guard) = shared.0.lock() else {
+            return;
+        };
+        let show = guard.settings.overlay_enabled
+            && (status.active || guard.settings.overlay_always_visible);
+        let corner = guard.settings.overlay_corner;
+        let vis_changed = guard.last_overlay_visible != show;
+        let corner_changed = guard.last_overlay_corner != corner;
+        guard.last_overlay_visible = show;
+        guard.last_overlay_corner = corner;
+        (show, corner, vis_changed, force_reposition || corner_changed || (show && vis_changed))
+    };
+
+    let Some(win) = app.get_webview_window("overlay") else {
+        return;
+    };
+    if need_pos {
+        position_overlay(app, corner);
+    }
+    if need_show_or_hide {
+        if should_show {
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_ignore_cursor_events(true);
+            let _ = win.show();
+        } else {
+            let _ = win.hide();
+        }
+    }
+}
+
 fn update_tray(app: &AppHandle, shared: &AppState, status: &WidgetStatus) {
     let desired_visual = if status.warning {
         TrayVisualState::Warning
@@ -294,6 +368,7 @@ fn start_countdown_internal(
     };
     emit_status(app, &status);
     update_tray(app, shared, &status);
+    sync_overlay(app, shared, &status, false);
     Ok(status)
 }
 
@@ -348,6 +423,7 @@ fn start_schedule_internal(
     };
     emit_status(app, &status);
     update_tray(app, shared, &status);
+    sync_overlay(app, shared, &status, false);
     Ok(status)
 }
 
@@ -378,6 +454,7 @@ fn start_idle_internal(
     };
     emit_status(app, &status);
     update_tray(app, shared, &status);
+    sync_overlay(app, shared, &status, false);
     Ok(status)
 }
 
@@ -395,6 +472,7 @@ fn cancel_internal(app: &AppHandle, shared: &AppState) -> WidgetStatus {
     }
     emit_status(app, &status);
     update_tray(app, shared, &status);
+    sync_overlay(app, shared, &status, false);
     status
 }
 
@@ -497,6 +575,7 @@ fn snooze_timer(
     };
     emit_status(&app, &status);
     update_tray(&app, &shared, &status);
+    sync_overlay(&app, &shared, &status, false);
     Ok(status)
 }
 
@@ -521,6 +600,7 @@ fn execute_now(
     };
     emit_status(&app, &status);
     update_tray(&app, &shared, &status);
+    sync_overlay(&app, &shared, &status, false);
     win_power::execute_action(action, force)
 }
 
@@ -539,22 +619,37 @@ fn save_settings(
 ) -> Result<AppSettings, String> {
     settings.opacity = settings.opacity.clamp(70, 100);
     let current_autostart = win_power::is_autostart_enabled();
-    if settings.autostart != current_autostart {
-        win_power::set_autostart(settings.autostart)?;
+    let prev_start_in_bg = {
+        let guard = shared.0.lock().unwrap();
+        guard.settings.start_in_background
+    };
+    if settings.autostart != current_autostart
+        || (settings.autostart && settings.start_in_background != prev_start_in_bg)
+    {
+        win_power::set_autostart(settings.autostart, settings.start_in_background)?;
     }
 
-    let (aot, saved) = {
+    let (aot, show_in_taskbar, overlay_corner, status, saved) = {
         let mut guard = shared.0.lock().unwrap();
         // Preserve live geometry managed by backend
         settings.window_pos = guard.settings.window_pos.clone();
         settings.collapsed = guard.settings.collapsed;
         guard.settings = settings.clone();
         config::save_settings(&guard.settings)?;
-        (guard.settings.always_on_top, guard.settings.clone())
+        (
+            guard.settings.always_on_top,
+            guard.settings.show_in_taskbar,
+            guard.settings.overlay_corner,
+            compute_status(&guard),
+            guard.settings.clone(),
+        )
     };
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.set_always_on_top(aot);
+        let _ = win.set_skip_taskbar(!show_in_taskbar);
     }
+    let _ = app.emit("overlay-config", overlay_corner);
+    sync_overlay(&app, &shared, &status, true);
     Ok(saved)
 }
 
@@ -744,13 +839,25 @@ fn spawn_ticker(app: AppHandle, shared: AppState) {
 
         emit_status(&app, &status);
         update_tray(&app, &shared, &status);
+        sync_overlay(&app, &shared, &status, false);
     });
 }
 
 fn setup_tray(app: &AppHandle, shared: AppState) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Show / Hide Widget", true, None::<&str>)?;
-    let aot_enabled = shared.0.lock().unwrap().settings.always_on_top;
+    let (aot_enabled, overlay_enabled) = {
+        let guard = shared.0.lock().unwrap();
+        (guard.settings.always_on_top, guard.settings.overlay_enabled)
+    };
     let aot_item = CheckMenuItem::with_id(app, "aot", "Always on Top", true, aot_enabled, None::<&str>)?;
+    let overlay_item = CheckMenuItem::with_id(
+        app,
+        "overlay",
+        "Corner Timer Overlay",
+        true,
+        overlay_enabled,
+        None::<&str>,
+    )?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let p15 = MenuItem::with_id(app, "p15", "Shutdown in 15 min", true, None::<&str>)?;
     let p30 = MenuItem::with_id(app, "p30", "Shutdown in 30 min", true, None::<&str>)?;
@@ -767,6 +874,7 @@ fn setup_tray(app: &AppHandle, shared: AppState) -> tauri::Result<()> {
         &[
             &show_item,
             &aot_item,
+            &overlay_item,
             &sep1,
             &p15,
             &p30,
@@ -781,6 +889,7 @@ fn setup_tray(app: &AppHandle, shared: AppState) -> tauri::Result<()> {
     )?;
 
     let aot_item_clone = aot_item.clone();
+    let overlay_item_clone = overlay_item.clone();
     let shared_menu = shared.clone();
 
     TrayIconBuilder::with_id(TRAY_ID)
@@ -810,6 +919,17 @@ fn setup_tray(app: &AppHandle, shared: AppState) -> tauri::Result<()> {
                     let _ = win.set_always_on_top(next);
                 }
                 let _ = app.emit("aot-changed", next);
+            }
+            "overlay" => {
+                let (next, status) = {
+                    let mut guard = shared_menu.0.lock().unwrap();
+                    guard.settings.overlay_enabled = !guard.settings.overlay_enabled;
+                    let _ = config::save_settings(&guard.settings);
+                    (guard.settings.overlay_enabled, compute_status(&guard))
+                };
+                let _ = overlay_item_clone.set_checked(next);
+                sync_overlay(app, &shared_menu, &status, true);
+                let _ = app.emit("overlay-changed", next);
             }
             "p15" => {
                 let _ = start_countdown_internal(app, &shared_menu, 15 * 60, PowerAction::Shutdown);
@@ -860,8 +980,16 @@ fn setup_tray(app: &AppHandle, shared: AppState) -> tauri::Result<()> {
 }
 
 pub fn run() {
+    let instance_guard = match win_power::acquire_single_instance() {
+        win_power::SingleInstanceResult::Primary(guard) => guard,
+        win_power::SingleInstanceResult::AlreadyRunning => return,
+    };
+    let show_event_raw = instance_guard.show_event_raw();
+    let launched_in_background = std::env::args().any(|a| a == "--background" || a == "--minimized");
+
     let mut settings = config::load_settings();
     settings.autostart = win_power::is_autostart_enabled();
+    let initial_overlay_corner = settings.overlay_corner;
 
     let shared = AppState(Arc::new(Mutex::new(SharedState {
         settings,
@@ -871,6 +999,8 @@ pub fn run() {
         last_saved_move: Instant::now(),
         last_tray_visual: TrayVisualState::Idle,
         last_tray_tooltip: String::new(),
+        last_overlay_visible: false,
+        last_overlay_corner: initial_overlay_corner,
         quitting: false,
     })));
 
@@ -884,16 +1014,18 @@ pub fn run() {
             let handle = app.handle().clone();
 
             // Apply saved window state
-            let (aot, collapsed, pos) = {
+            let (aot, show_in_taskbar, collapsed, pos) = {
                 let guard = shared_for_setup.0.lock().unwrap();
                 (
                     guard.settings.always_on_top,
+                    guard.settings.show_in_taskbar,
                     guard.settings.collapsed,
                     guard.settings.window_pos.clone(),
                 )
             };
 
             if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_skip_taskbar(!show_in_taskbar);
                 let _ = win.set_always_on_top(aot);
                 if collapsed {
                     let _ = win.set_size(LogicalSize::new(COLLAPSED_W, COLLAPSED_H));
@@ -909,9 +1041,31 @@ pub fn run() {
                 } else {
                     position_default_bottom_right(&handle);
                 }
+
+                if launched_in_background {
+                    let _ = win.hide();
+                } else {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
             }
 
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                let _ = overlay.set_ignore_cursor_events(true);
+                let _ = overlay.set_always_on_top(true);
+                position_overlay(&handle, initial_overlay_corner);
+            }
+            let init_status = {
+                let guard = shared_for_setup.0.lock().unwrap();
+                compute_status(&guard)
+            };
+            sync_overlay(&handle, &shared_for_setup, &init_status, true);
+
             setup_tray(&handle, shared_for_setup.clone())?;
+            let handle_for_show = handle.clone();
+            win_power::spawn_show_listener(show_event_raw, move || {
+                reveal_window(&handle_for_show, false);
+            });
             spawn_ticker(handle, shared_for_setup);
             Ok(())
         })
@@ -928,7 +1082,7 @@ pub fn run() {
                 }
             }
             WindowEvent::Moved(pos) => {
-                if pos.x > -10000 && pos.y > -10000 {
+                if window.label() == "main" && pos.x > -10000 && pos.y > -10000 {
                     if let Ok(mut guard) = shared_for_event.0.lock() {
                         guard.settings.window_pos = Some(WindowPos { x: pos.x, y: pos.y });
                         if guard.last_saved_move.elapsed() > Duration::from_millis(600) {
